@@ -115,6 +115,7 @@
     <select id="sort" class="full" aria-label="Sort"></select>
     <div id="budgetbox" class="full hide">
       <div class="amt"><span>Budget $</span><input id="budget" type="number" inputmode="decimal" min="0" step="5" placeholder="e.g. 150" aria-label="Budget in dollars"></div>
+      <div class="amt"><span>Store-credit sale %</span><input id="budgetcredit" type="number" inputmode="decimal" min="0" max="30" step="1" placeholder="0 = no sale" aria-label="Store credit percent during a TCGplayer sale"></div>
       <label class="opt"><input id="budgetlow" type="checkbox"><span>Also spend leftover money on can-wait cards within 10% of their 1-year low (in our backtests this usually wasn't cheaper than waiting; it locks in a known price)</span></label>
     </div>
   </div>
@@ -166,6 +167,8 @@ function init() {
   $("tab-budget").addEventListener("click", () => { view = "budget"; store.set("view", view); open = null; draw(); });
   $("budget").value = store.get("budget", "") || "";
   $("budgetlow").checked = !!store.get("budgetlow", false);
+  $("budgetcredit").value = store.get("budgetcredit", "") || "";
+  $("budgetcredit").addEventListener("input", () => { store.set("budgetcredit", $("budgetcredit").value); draw(); });
   $("budget").addEventListener("input", () => { store.set("budget", $("budget").value); draw(); });
   $("budgetlow").addEventListener("change", () => { store.set("budgetlow", $("budgetlow").checked); draw(); });
   buildSets();
@@ -377,27 +380,47 @@ function setDetail(s) {
 // 2) whole-set bulk lists (one order per set keeps shipping down), sets already in the plan first,
 //    then the cheapest; priced at TCGplayer Direct's $0.40-per-card minimum to be safe;
 // 3) optionally, can-wait cards within 10% of their 1-year low, closest to the low first.
+// What waiting has saved on can-wait cards, measured on 2024-26 history (60-day outlook, dollar-weighted).
+// During a store-credit sale, a can-wait card is worth buying now when the credit is worth more than this.
+function waitSaves(r) {
+  const s = R.sets.find((x) => x.name === r.set) || {};
+  if (s.new) return 14;
+  const ch = s.chg8w == null ? 0 : s.chg8w;
+  if (ch <= -15) return r.price >= 20 ? 17 : 5.5;
+  if (ch <= -8) return r.price >= 20 ? 4.5 : 1.7;
+  return r.price >= 20 ? 4.6 : 0.6;
+}
+
 function budgetPlan() {
   const B = parseFloat($("budget").value);
   if (!(B > 0)) return null;
+  const credit = Math.max(0, parseFloat($("budgetcredit").value) || 0);
+  const creditWorth = credit ? 100 * credit / (100 + credit) : 0;
   const inScope = (set) => isPicked(set);
   const abbrOf = {}; R.sets.forEach((s) => { abbrOf[s.name] = s.abbr; });
   let left = B; const cards = [], bulk = [], lows = [], skipped = [];
   R.cards.filter((r) => r.state === "Buy" && inScope(r.set)).sort((a, b) => b.price - a.price)
     .forEach((r) => { if (r.price <= left) { cards.push(r); left -= r.price; } else skipped.push(r); });
+  const buyFirstN = cards.length;
   const inPlan = new Set(cards.map((r) => r.set));
   R.sets.filter((s) => inScope(s.name) && s.groups.bulk.n && s.bulk_list && s.bulk_list.length)
     .sort((a, b) => (inPlan.has(b.name) - inPlan.has(a.name)) || a.groups.bulk.floor - b.groups.bulk.floor)
     .forEach((s) => { const c = Math.max(s.groups.bulk.floor, s.groups.bulk.total); if (c <= left) { bulk.push([s, c]); left -= c; } });
+  const sale = [], held = [];
+  if (credit) {
+    R.cards.filter((r) => r.state !== "Buy" && inScope(r.set)).forEach((r) => (waitSaves(r) < creditWorth ? sale : held).push(r));
+    sale.sort((a, b) => b.price - a.price).forEach((r) => { if (r.price <= left) { cards.push(r); left -= r.price; } });
+  }
   if ($("budgetlow").checked) {
-    R.cards.filter((r) => r.state !== "Buy" && inScope(r.set) && r.hist_days >= 60 && r.low > 0 && r.price <= r.low * 1.10)
+    const taken = new Set(cards);
+    R.cards.filter((r) => r.state !== "Buy" && !taken.has(r) && inScope(r.set) && r.hist_days >= 60 && r.low > 0 && r.price <= r.low * 1.10)
       .sort((a, b) => a.price / a.low - b.price / b.low || b.price - a.price)
       .forEach((r) => { if (r.price <= left) { lows.push(r); left -= r.price; } });
   }
   const items = [].concat(cards.map((r) => [r.name, r.num, r.printing, abbrOf[r.set]]),
                           lows.map((r) => [r.name, r.num, r.printing, abbrOf[r.set]]),
                           ...bulk.map(([s]) => s.bulk_list.map((b) => [b[0], b[1], b[2], s.abbr])));
-  return { budget: B, spent: B - left, left, cards, bulk, lows, skipped, items,
+  return { budget: B, spent: B - left, left, cards: cards.slice(0, buyFirstN), saleCards: cards.slice(buyFirstN), bulk, lows, skipped, items, credit, creditWorth, held, saleN: sale.length, saleT: sale.reduce((t, r) => t + r.price, 0),
            buyAvail: R.cards.filter((r) => r.state === "Buy" && inScope(r.set)).length };
 }
 
@@ -408,10 +431,19 @@ function drawBudget(bp, list) {
   const bulkT = bp.bulk.reduce((t, [, c]) => t + c, 0);
   $("summary").textContent = "Plan: " + money(bp.spent) + " of " + money0(bp.budget) + " at market prices, before shipping and tax. " + money(bp.left) + " left over.";
   const d = el("div", "plan");
-  if (!bp.buyAvail) d.appendChild(el("p", "muted", "None of the cards you need in " + scope + " are buy-first today (their sets are still falling), so the plan starts with bulk, which is fine to buy any time."));
+  if (bp.credit) {
+    const heldT = bp.held.reduce((t, r) => t + r.price, 0);
+    d.appendChild(el("p", null, "Sale mode: " + bp.credit + "% store credit is worth about " + bp.creditWorth.toFixed(1) + "% off. On 2024–26 history, waiting on can-wait cards usually saved less than that, so " +
+      bp.saleN + " can-wait cards you need (" + money0(bp.saleT) + ") are worth buying now. Still held back: " + bp.held.length + " (" + money0(heldT) + "): cards from sets under 6 months old (waiting saved about 14%) and $20+ cards in sets falling 15%+ over 8 weeks (about 17%)." +
+      " Your credit on this plan: about " + money(bp.spent * bp.credit / 100) + "."));
+  } else if (!bp.buyAvail) d.appendChild(el("p", "muted", "None of the cards you need in " + scope + " are buy-first today (their sets are still falling), so the plan starts with bulk, which is fine to buy any time. During a TCGplayer store-credit sale, enter its % above."));
   if (bp.cards.length) {
     d.appendChild(el("h3", null, "Buy first: " + bp.cards.length + " cards · " + money(sum(bp.cards))));
     bp.cards.forEach((r) => { const l = el("div", "line"); l.appendChild(el("span", null, r.name + " · " + r.set.replace(/^[^:]*:\s*/, "") + " · " + r.printing)); l.appendChild(el("span", null, money(r.price))); d.appendChild(l); });
+  }
+  if (bp.saleCards.length) {
+    d.appendChild(el("h3", null, "Worth buying during the sale: " + bp.saleCards.length + " cards · " + money(sum(bp.saleCards))));
+    bp.saleCards.forEach((r) => { const l = el("div", "line"); l.appendChild(el("span", null, r.name + " · " + r.set.replace(/^[^:]*:\s*/, "") + " · " + r.printing + (r.at_low ? " · at 1-yr low" : ""))); l.appendChild(el("span", null, money(r.price))); d.appendChild(l); });
   }
   if (bp.lows.length) {
     d.appendChild(el("h3", null, "Can wait, but within 10% of their 1-year low: " + bp.lows.length + " cards · " + money(sum(bp.lows))));
