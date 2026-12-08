@@ -476,6 +476,22 @@ def load_matrix(days, keep):
     return matrix
 
 
+def ever_priced(days, cards, min_price):
+    """Cards that were worth min_price+ on any weekly check date (plus today), so the
+    track record includes cards that later crashed, not only today's survivors."""
+    out = set()
+    for d in days:
+        if dt.date.fromisoformat(d).toordinal() % 7 and d != days[-1]:
+            continue
+        with gzip.open(SNAP_DIR / f"{d}.csv.gz", "rt", newline="") as fh:
+            rd = csv.reader(fh)
+            next(rd, None)
+            for pid, sub, m, _ in rd:
+                if pid in cards and float(m) >= min_price:
+                    out.add((int(pid), sub))
+    return out
+
+
 def analyse(cfg, cards, set_of, days, groups, sealed_by_set=None):
     """days: sorted list of snapshot dates, last one is 'today'."""
     today = days[-1]
@@ -483,11 +499,12 @@ def analyse(cfg, cards, set_of, days, groups, sealed_by_set=None):
     cur = read_snapshot(SNAP_DIR / f"{today}.csv.gz")
     min_price = cfg["min_price"]
     keep = {k for k, (m, _) in cur.items() if str(k[0]) in cards and m >= min_price}
-    matrix = load_matrix(days, keep)
+    universe = keep | ever_priced(days, cards, min_price)     # labels use the same history either way
+    matrix = load_matrix(days, universe)
     undated = set(cfg.get("undated_set_ids", []))
     in_report = {g["name"] for g in groups if g["name"] in set(set_of.values())}
     set_info = {g["name"]: {"published": g["published"], "undated": g["id"] in undated} for g in groups if g["name"] in in_report}
-    card_set = {k: set_of[str(k[0])] for k in keep}
+    card_set = {k: set_of[str(k[0])] for k in universe}
     eng = buywait.Engine(matrix, days, card_set, set_info,
                          market_rule=buywait.MARKET_RULE if cfg.get("market_aware", True) else None)
     ords, t = eng.ords, n - 1

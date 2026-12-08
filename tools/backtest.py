@@ -27,6 +27,7 @@ import buywait as bw  # noqa: E402
 import track  # noqa: E402
 
 MARGIN = 0.2          # percentage points of "saved"
+SURVIVORS_ONLY = "--survivors-only" in sys.argv   # old, biased universe (cards $1+ today), for comparison
 TUNABLE = ["DROP_7", "DROP_28", "JUMP_7", "JUMP_28", "SET_FALL", "SET_RECOVER", "SETTLE_DAYS", "NEW_SET_DAYS", "NEW_CARD_DAYS", "OUTLOOK"]
 
 
@@ -46,6 +47,8 @@ def load():
     days = track.snapshot_days()
     cur = track.read_snapshot(track.SNAP_DIR / f"{days[-1]}.csv.gz")
     keep = {k for k, (m, _) in cur.items() if str(k[0]) in cards and m >= bw.MIN_PRICE}
+    if not SURVIVORS_ONLY:
+        keep |= track.ever_priced(days, cards, bw.MIN_PRICE)
     M = track.load_matrix(days, keep)
     return days, M, {k: cards[str(k[0])] for k in M}, info
 

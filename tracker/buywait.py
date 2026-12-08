@@ -230,7 +230,7 @@ class Engine:
         Buy and Wait moved, and what following the labels paid versus buying at
         once, both against the lowest price in the 60 days. Finished dates are
         cached; the cache resets when the rule or the start of the history changes."""
-        key = {"rule": RULE, "history_from": self.days[0]}
+        key = {"rule": RULE, "history_from": self.days[0], "universe": "cards $1+ on each check date"}
         cache = {}
         try:
             c = json.loads(cache_path.read_text())
