@@ -47,7 +47,8 @@ class Collection:
                     have[card_number(m.group(1))] = set(m.group(2))
             self.owned[g] = have
             self.sets[g] = {"dex_id": s["id"], "dex_owned": s.get("owned"), "dex_total": s.get("total")}
-        self.fetched = d.get("fetched")
+        self.fetched = d.get("checked") or d.get("fetched")     # last time the list was verified against Dex
+        self.changed = d.get("fetched")
         self.ok = bool(self.owned)
 
     def mine(self, set_name):

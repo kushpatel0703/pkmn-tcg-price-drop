@@ -42,9 +42,17 @@ def main():
     missing_meta = [s for s in owned if s not in sets]
     out = {"user": "kushp1", "fetched": dt.date.today().isoformat(),
            "sets": [sets[s] for s in sorted(sets) if s in owned], "owned": dict(sorted(owned.items()))}
+    today = out["fetched"]
     if old.get("owned") == out["owned"] and old.get("sets") == out["sets"]:
-        print(f"unchanged: {n_new} owned cards in {len(owned)} sets")
+        checked = old.get("checked") or old.get("fetched") or ""
+        if checked and (dt.date.fromisoformat(today) - dt.date.fromisoformat(checked)).days < 3:
+            print(f"unchanged: {n_new} owned cards in {len(owned)} sets")
+            return
+        old["checked"] = today       # record the verification every few days so staleness warnings stay honest
+        OUT.write_text(json.dumps(old, indent=1, ensure_ascii=False) + "\n")
+        print(f"updated: no card changes, recorded today's check ({n_new} owned cards, was {n_old})")
         return
+    out["checked"] = today
     OUT.write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
     print(f"updated: {n_new} owned cards in {len(owned)} sets (was {n_old})"
           + (f"; no set details for {missing_meta}" if missing_meta else ""))
